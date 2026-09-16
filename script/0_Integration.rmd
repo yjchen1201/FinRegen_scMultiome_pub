@@ -1,0 +1,613 @@
+# This script is for sample integration.
+# Note: The current Seurat v5 data structure and integration commands could differ from the Seurat v4 methods used in this study.
+
+# Brief description:
+# For the RNA assay, integration was performed using reciprocal PCA (RPCA)
+# For the ATAC assay, integration was performed using Harmony.
+
+# After the first round of integration, dimensional reduction and clustering were performed separately for both RNA and ATAC modalities. 
+# Low-quality and potential doublet clusters were then identified from both modalities.
+# After removing low-quality and doublet clusters, clustering was repeated to obtain the final refined cell clusters with WNN(weighted nearest neighbor) integration method.
+
+# After identifying cell types using marker genes, MACS2 was then used to call peaks from pseudo-bulked cells for each cell type.
+# All cell-type peak sets were merged using the reduce() function, and the final ATAC assay was created for downstream analysis.
+
+
+# Load tools
+```{r}
+suppressPackageStartupMessages({
+library(Signac)
+library(Seurat)
+library(GenomeInfoDb)
+library(plyr)
+library(dplyr)
+library(tidyverse)
+library(ggplot2)
+library(cowplot)
+library(patchwork)
+library(rtracklayer)
+library(GenomicRanges)
+library(openxlsx)
+library(BSgenome.Drerio.UCSC.danRer11)
+library(paletteer)
+#set multicores for mtx count
+library(future)
+set.seed(1234)
+plan("multicore", workers = 8)
+options(future.globals.maxSize = 1200000 * 1024^2)
+})
+```
+
+
+# Load annotation
+```{r}
+annotation<-readRDS("./files/annotations/Danio_rerio_GRCz11.104_Ensembl_gtf_annotation_onlyChr_wEGFP.rds")
+seqlevelsStyle(annotation) <- "UCSC"
+genome(annotation) <- "danRer11"
+```
+
+
+# color palette
+```{r}
+my_cols<-paletteer_d("ggthemes::Tableau_20") 
+
+#RNA celltype color 
+celltype_color<-c("#8B2DB2","#CE6DBD","#9C9EDE","#F28E2BFF", "#FFBE7DFF" ,"#59A14FFF" ,"#8CD17DFF", "#B6992DFF" ,"#F1CE63FF" ,"#FF9D9AFF" ,"#86BCB6FF" ,"#E15759FF" ,"#33608C", "#79706EFF")
+celltype<- levels(integrated$celltype_rna)
+names(celltype_color)<-celltype
+```
+
+# Marker gene list
+```{r}
+ccGenes<-c('pcna', #S,G2M,G1
+'top2a', #G2M,S
+'mcm6', #S,G2M,G1
+ 'mki67' #G2M,Ss
+ )
+
+
+markerGenes  <- c(
+"epcam", #pan epithelial
+"cldnf", "krt1-19d",#Superficial
+"cldna","krt94", #Intermediate
+"cldn1","cldni", #Basal 
+"agr2", #epidermal mucous cells 1
+"pvalb8", #epidermal mucous cells 2
+"cldnh","grn2",#MLC metaphocytes
+"ptprc","mpeg1.1", #Hemetopoietic
+"msx1b","tnfaip6",#Mes
+#"tph1b",# Mes1
+#"cdh11",#Mes2
+"trpm1b", "mlpha",#pigment
+"fli1a","kdrl", #endothelial
+"mki67","pcna"
+)
+```
+
+
+# 1. rPCA Integration using SCT assay
+```{r}
+sample <- "integration"
+integration_dir <- paste(working_path,sample,sep="/")
+if (!dir.exists(sample_dir)) {
+  dir.create(sample_dir)
+  cat("Directory created:", sample_dir, "\n")
+} else {
+  cat("Directory already exists:", sample_dir, "\n")
+}
+setwd(integration_dir)
+
+#these are objects generated using 0_Preprocessing_Create_Seurat_Object.R
+mfin1 <-readRDS("./mfin1/1_mfin1_subset_seurat_RNA_object.rds")
+mfin2 <-readRDS("./mfin2/1_mfin2_subset_seurat_RNA_object.rds")
+s1dpa1 <-readRDS("./1dpa1/1_1dpa1_subset_seurat_RNA_object.rds")
+s1dpa2 <-readRDS("./1dpa2/1_1dpa2_subset_seurat_RNA_object.rds")
+s2dpa1 <-readRDS("./2dpa1/1_2dpa1_subset_seurat_RNA_object.rds")
+s2dpa2 <-readRDS("./2dpa2/1_2dpa2_subset_seurat_RNA_object.rds")
+s4dpa1 <-readRDS("./4dpa1/1_4dpa1_subset_seurat_RNA_object.rds")
+s4dpa2 <-readRDS("./4dpa2/1_4dpa2_subset_seurat_RNA_object.rds")
+s6dpa1 <-readRDS("./6dpa1/1_6dpa1_subset_seurat_RNA_object.rds")
+s6dpa2 <-readRDS("./6dpa2/1_6dpa2_subset_seurat_RNA_object.rds")
+
+
+#rename cells by adding prefix
+mfin1<-RenameCells(mfin1, new.names = paste('mfin1', colnames(x =  mfin1), sep = '_'))
+mfin2<-RenameCells(mfin2, new.names = paste('mfin2', colnames(x =  mfin2), sep = '_'))
+s1dpa1<-RenameCells(s1dpa1, new.names = paste('1dpa1', colnames(x =  s1dpa1), sep = '_'))
+s1dpa2<-RenameCells(s1dpa2, new.names = paste('1dpa2', colnames(x =  s1dpa2), sep = '_'))
+s2dpa1<-RenameCells(s2dpa1, new.names = paste('2dpa1', colnames(x =  s2dpa1), sep = '_'))
+s2dpa2<-RenameCells(s2dpa2, new.names = paste('2dpa2', colnames(x =  s2dpa2), sep = '_'))
+s4dpa1<-RenameCells(s4dpa1, new.names = paste('4dpa1', colnames(x =  s4dpa1), sep = '_'))
+s4dpa2<-RenameCells(s4dpa2, new.names = paste('4dpa2', colnames(x =  s4dpa2), sep = '_'))
+s6dpa1<-RenameCells(s6dpa1, new.names = paste('6dpa1', colnames(x =  s6dpa1), sep = '_'))
+s6dpa2<-RenameCells(s6dpa2, new.names = paste('6dpa2', colnames(x =  s6dpa2), sep = '_'))
+
+
+######## rPCA integration  ###########
+# rPCA integration using SCT assay
+
+obj.list<-list(mfin1,mfin2,s4dpa1,1dpa2,s2dpa1,s2dpa2,s4dpa1,s4dpa2,s6dpa1,s6dpa2)
+
+names(obj.list)<-c("mfin1","mfin2","s4dpa1",'1dpa2','s2dpa1','s2dpa2','s4dpa1','s4dpa2','s6dpa1','s6dpa2')
+
+# change default assay to SCT  
+obj.list <- lapply(obj.list, function(x) {
+    DefaultAssay(x) <- "SCT"
+    return(x)
+})
+
+# if you have not normalized each sample, do SCTransform before integration
+#obj.list <- lapply(X = obj.list, FUN = SCTransform, assay = "RNA",new.assay.name = "SCT",vars.to.regress = c("nCount_RNA", "percent.mt","CC.Difference"))
+
+features <- SelectIntegrationFeatures(object.list = obj.list, nfeatures = 3000)
+obj.list <- PrepSCTIntegration(object.list = obj.list, anchor.features = features)
+obj.list <- lapply(X = obj.list, FUN = RunPCA, features = features)
+
+anchors <- FindIntegrationAnchors(object.list = obj.list, normalization.method = "SCT", anchor.features = features, dim = 1:40, reduction = "rpca", k.anchor = 10)
+integrated <- IntegrateData(anchorset = anchors, normalization.method = "SCT", dim = 1:40)
+saveRDS(integrated,file="integrated_rPCA_pctMT10.rds")
+
+
+# Run the standard workflow for visualization and clustering
+#setwd(integration_dir)
+integrated<-readRDS("integrated_rPCA.rds")
+DefaultAssay(integrated)<-"integrated"
+integrated <- RunPCA(integrated, npcs = 50, verbose = FALSE)
+
+```
+
+
+# 2. Add ATAC_macs2 assay
+```{r}
+# add merged atac assay 
+# #these are objects generated using 0_Preprocessing_Create_Seurat_Object.R
+mfin1 <-readRDS("./mfin1/1_mfin1_subset_seurat_ATAC_object.rds")
+mfin2 <-readRDS("./mfin2/1_mfin2_subset_seurat_ATAC_object.rds")
+s1dpa1 <-readRDS("./1dpa1/1_1dpa1_subset_seurat_ATAC_object.rds")
+s1dpa2 <-readRDS("./1dpa2/1_1dpa2_subset_seurat_ATAC_object.rds")
+s2dpa1 <-readRDS("./2dpa1/1_2dpa1_subset_seurat_ATAC_object.rds")
+s2dpa2 <-readRDS("./2dpa2/1_2dpa2_subset_seurat_ATAC_object.rds")
+s4dpa1 <-readRDS("./4dpa1/1_4dpa1_subset_seurat_ATAC_object.rds")
+s4dpa2 <-readRDS("./4dpa2/1_4dpa2_subset_seurat_ATAC_object.rds")
+s6dpa1 <-readRDS("./6dpa1/1_6dpa1_subset_seurat_ATAC_object.rds")
+s6dpa2 <-readRDS("./6dpa2/1_6dpa2_subset_seurat_ATAC_object.rds")
+
+#rename cells by adding prefix
+mfin1<-RenameCells(mfin1, new.names = paste('mfin1', colnames(x =  mfin1), sep = '_'))
+mfin2<-RenameCells(mfin2, new.names = paste('mfin2', colnames(x =  mfin2), sep = '_'))
+s1dpa1<-RenameCells(s1dpa1, new.names = paste('1dpa1', colnames(x =  s4dpa1), sep = '_'))
+s1dpa2<-RenameCells(s1dpa2, new.names = paste('1dpa2', colnames(x =  s1dpa2), sep = '_'))
+s2dpa1<-RenameCells(s2dpa1, new.names = paste('2dpa1', colnames(x =  s2dpa1), sep = '_'))
+s2dpa2<-RenameCells(s2dpa2, new.names = paste('2dpa2', colnames(x =  s2dpa2), sep = '_'))
+s4dpa1<-RenameCells(s4dpa1, new.names = paste('4dpa1', colnames(x =  s4dpa1), sep = '_'))
+s4dpa2<-RenameCells(s4dpa2, new.names = paste('4dpa2', colnames(x =  s4dpa2), sep = '_'))
+s6dpa1<-RenameCells(s6dpa1, new.names = paste('6dpa1', colnames(x =  s6dpa1), sep = '_'))
+s6dpa2<-RenameCells(s6dpa2, new.names = paste('6dpa2', colnames(x =  s6dpa2), sep = '_'))
+
+
+merged.atac <- merge(mfin1, y = c(mfin2,s1dpa1,s1dpa2,s2dpa1,s2dpa2,s4dpa1,s4dpa2,s6dpa1,s6dpa2), project = "FinRegen", merge.data = TRUE)
+
+# Due to crash, I saved the intermediate file, which is optional
+#saveRDS(merged.atac,file="merged_atac.rds")
+
+# load
+# merged.atac<-readRDS("merged_atac.rds")
+
+integrated[["ATAC_macs2"]] <- merged.atac[["ATAC_macs2"]]
+
+DefaultAssay(integrated)<-"ATAC_macs2"
+# annotation<-readRDS("/scratch/ichen/FinRegen_10xMultiome/annotations/Danio_rerio_GRCz11.104_Ensembl_gtf_annotation_onlyChr_wEGFP.rds")
+# seqlevelsStyle(annotation) <- "UCSC"
+# genome(annotation) <- "danRer11"
+Annotation(integrated)<-annotation
+
+
+gene.activities <- GeneActivity(integrated)
+# add the gene activity matrix to the Seurat object as a new assay and normalize it
+integrated[['ATACmacs2_activity']] <- CreateAssayObject(counts = gene.activities)
+integrated <- NormalizeData(
+  object = integrated,
+  assay = 'ATACmacs2_activity',
+  normalization.method = 'LogNormalize',
+  scale.factor = median(integrated$nCount_ATACmacs2_activity)
+)
+```
+
+
+
+# 3. RNA integrated, umap, celltype identification
+```{r}
+integrated$orig.ident<-factor(integrated$orig.ident,levels=c("mfin1","mfin2","1dpa1","1dpa2","2dpa1","2dpa2","4dpa1","4dpa2","6dpa1","6dpa2"))
+integrated$Stage<-factor(integrated$Stage,levels=c("mfin","1dpa","2dpa","4dpa","6dpa"))
+
+step="1" 
+sample="RNA_integrated"
+
+DefaultAssay(integrated)<-"integrated" #integrated assay by RNA modality
+res<- 0.5
+res_name=paste("Res",res,sep="")
+i=45
+
+dim_name = paste("Dim1-",i,sep="")
+dim=1:i
+reduction="umap"
+
+integrated<-RunPCA(integrated)
+integrated <- RunUMAP(integrated, reduction = "pca", dim = dim)
+integrated <- FindNeighbors(integrated, reduction = "pca", dim = dim)
+integrated <- FindClusters(integrated, resolution = res)
+
+
+integrated$rna_clusters<-integrated$seurat_clusters
+
+
+pdf(paste(step,sample,dim_name,res_name,"UMAP_plot.pdf",sep="_"),width = 15, height = 15)
+DimPlot(integrated ,reduction = 'umap',  group.by = "rna_clusters", label = TRUE, label.size = 10, pt.size =0.3, repel = TRUE) + ggtitle("RNA")
+dev.off()
+
+
+pdf(paste(step,sample,dim_name,res_name,"UMAP_plot_byCluster_SplitbySample.pdf",sep="_"),width = 90, height = 15)
+DimPlot(integrated, reduction = 'umap', group.by = "rna_clusters", split.by="orig.ident", label = TRUE, label.size = 10, pt.size =0.5, repel = TRUE) + 
+ggtitle("RNA")+
+theme(text = element_text(size = 40),axis.text = element_text(size = 30))+
+guides(color = guide_legend(override.aes = list(size = 15)))
+dev.off()
+
+
+
+# Violin Plot to check marker gene expression(when checking expression, switch back to RNA assay)
+DefaultAssay(integrated)<-"RNA"
+integrated <- NormalizeData(object = integrated, normalization.method = "LogNormalize", scale.factor = 10000)
+integrated <- ScaleData(integrated, features = rownames(integrated), vars.to.regress=c("nCount_RNA", "percent.mt","CC.Difference"),verbose = TRUE)
+
+# Use Violin plot to check marker gene expression
+pdf(paste(step,sample,dim_name,res_name,"RNAcluster_markerGene_expression_dotplot.pdf",sep="_"),height=6,width=12)
+DotPlot(integrated, 
+        assay = "RNA",
+        group.by="rna_clusters",
+        features = markerGenes, 
+        #cols = c("orange","lightgrey","purple"),
+        dot.scale = 8) + RotatedAxis()+scale_y_discrete(limits = rev)+scale_colour_gradient2(low = "#029B92", mid = "#E5D2D5", high = "#DC6682")+ ggtitle("RNA cluster marker gene expression")
+dev.off()
+
+
+pdf(paste(step,sample,dim_name,res_name,"major_markerGenes_VlnPlot.pdf",sep="_"),width=40,height=40)
+VlnPlot(integrated, features = markerGenes,group.by = "rna_clusters")
+dev.off()
+
+
+#QC 
+pdf(paste(step,sample, dim_name,res_name,"byCluster_QC_Vlnplot.pdf",sep="_"), width = 30, height = 15) 
+VlnPlot(
+  object = integrated,
+  group.by= "rna_clusters",
+  features = c('nCount_RNA', 'nFeature_RNA', 'nCount_ATAC', 'nFeature_ATAC', 'nCount_peaks', 'nFeature_peaks','FRiP',
+               'TSS.enrichment', 'nucleosome_signal','percent.mt','pct.mt.atac','CC.Difference','G2M.Score','S.Score'),
+  pt.size = 0,
+  ncol = 4,
+  fill.by = "ident",
+  stack=FALSE
+)
+dev.off()
+
+
+# CC genes
+pdf(paste(step,sample, dim_name,res_name,"Cellcycle_genes_Vlnplot.pdf",sep="_"), width = 15, height = 4) 
+VlnPlot(integrated,features=ccGenes,group.by="rna_clusters")
+dev.off()
+
+# Find marker genes for each cluster
+mk <- FindAllMarkers(integrated, assay = "RNA", only.pos = T, logfc.threshold = 0.25, min.pct = 0.25) %>% dplyr::filter(p_val_adj < 0.05) %>% group_by(cluster) %>% top_n(n = 1000, wt = avg_log2FC)
+write.csv(mk,file=paste(step,sample, dim_name,res_name,"FindMarkers.csv",sep="_"))
+
+```
+
+
+
+# 4. RNA integrated cell type assignment
+```{r}
+integrated$rna_clusters<-integrated$seurat_clusters
+integrated[["celltype_rna"]] <- mapvalues(integrated$rna_clusters, 
+  from = c("1","11","12","0","2","4","7","8","3","5","9","6","10","17","18","13","14","15","16"), 
+  to = c("Superficial_Epithelial",
+    "Epidermal_Mucous_1","C12",
+    "Intermediate_Epithelial", "Intermediate_Epithelial",  "Intermediate_Epithelial", "Intermediate_Epithelial", "Intermediate_Epithelial",  
+    "Basal_Epithelial","Basal_Epithelial",
+    "Hematopoietic_1",
+    "Mesenchymal_1","Mesenchymal_2",
+    "Pigment",
+    "Endothelial",
+    "Epidermal_Mucous_2","Hematopoietic_2","C15","Metaphocyte"
+    )) %>% factor( 
+    levels = c("Superficial_Epithelial",
+    "Intermediate_Epithelial",  
+    "Basal_Epithelial",
+    "Epidermal_Mucous_1",
+    "Epidermal_Mucous_2",
+    "Hematopoietic_1",
+    "Hematopoietic_2",
+    "Mesenchymal_1",
+    "Mesenchymal_2",
+    "Pigment",
+    "Endothelial",
+    "Metaphocyte",
+    "C12","C15"
+    ))
+
+integrated$Stage <- factor(integrated$Stage, 
+    levels = c("mfin","1dpa","2dpa","4dpa","6dpa"))
+
+step="1" 
+sample="RNA_integrated"
+
+DefaultAssay(integrated)<-"integrated"
+res<- 0.5
+res_name=paste("Res",res,sep="")
+i=45
+dim_name = paste("Dim1-",i,sep="")
+dim=1:i
+reduction="umap"
+
+pdf(paste(step,sample,dim_name,res_name,"UMAP_plot_byCluster.pdf",sep="_"),width =15, height = 15)
+print(DimPlot(integrated,reduction = reduction, group.by = "rna_clusters", label = TRUE, label.size = 12, pt.size =1, repel = TRUE) + ggtitle("RNA clusters") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+
+pdf(paste(step,sample,dim_name,res_name,"UMAP_plot_byCelltype.pdf",sep="_"),width = 17, height = 15)
+print(DimPlot(integrated, cols = celltype_color1,reduction = reduction, group.by = "celltype_rna", label = F, label.size = 12, pt.size =0.3, repel = TRUE) + ggtitle("RNA cell types") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+```
+
+
+# ATAC modality umap, cell type identification
+```{r}
+
+DefaultAssay(integrated)<-"ATAC_macs2"
+integrated <- FindTopFeatures(integrated, min.cutoff = 20)
+integrated<- RunTFIDF(integrated)
+integrated <- RunSVD(integrated)
+
+# check if any components has high correlation with sequencing depth
+pdf(paste(step,sample,"ATAC_macs2_depth_component_correlation.pdf",sep="_"),width=5,height=4)
+DepthCor(integrated,n=40)+ ggplot2::ggtitle(paste(sample,"correlation between depth and reduced dimension components",sep="_"))
+dev.off()
+
+pdf(paste(step,sample,"ATAC_macs2_ElbowPlot.pdf",sep="_"),width=4,height=4)
+ElbowPlot(integrated,ndim =50,reduction="lsi")+ ggplot2::ggtitle(paste(sample))
+dev.off() 
+
+
+step="2"
+sample="ATAC_integrated"
+DefaultAssay(integrated) <- "peaks" #this ATAC assay named as peak is the final ATAC assay after all QC filtering
+
+i=40
+dim=2:i
+dim_name = paste("Dim2-",i,sep="")
+
+res<- 0.3
+res_name=paste("Res",res,sep="")
+reduction="umap.harmony"
+
+
+integrated <- RunTFIDF(integrated)
+integrated <- FindTopFeatures(integrated, min.cutoff = 10)
+integrated <- RunSVD(integrated)
+integrated <- RunUMAP(integrated, reduction = 'lsi', dim = dim, reduction.name = "umap.atac", reduction.key = "atacUMAP_")
+integrated <- FindNeighbors(integrated, reduction = 'lsi', dim = dim)
+integrated <- FindClusters(integrated, verbose = TRUE,resolution=res)
+
+require(harmony)
+integrated <- RunHarmony(integrated, group.by.vars = "orig.ident", assay.use = "peaks",reduction = "lsi",project.dim = F)
+integrated <- RunUMAP(integrated, reduction = "harmony",dim = dim,assay.use = "peaks",reduction.name = "umap.harmony",reduction.key="UMAPharmony_")
+integrated <- FindNeighbors(integrated, reduction = "harmony", dim = dim)
+integrated <- FindClusters(integrated, verbose = TRUE,resolution=res)
+integrated$atac_clusters<-integrated$seurat_clusters
+
+
+pdf(paste(step,sample,dim_name,res_name,"UMAP_plot_byCluster.pdf",sep="_"),width =15, height = 15)
+print(DimPlot(integrated,reduction = reduction, group.by = "atac_clusters", label = TRUE, label.size = 12, pt.size =1, repel = TRUE) + ggtitle("ATAC clusters") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+
+
+gene.activities <- GeneActivity(integrated)
+# add the gene activity matrix to the Seurat object as a new assay and normalize it
+integrated[['peaks_activity']] <- CreateAssayObject(counts = gene.activities)
+integrated <- NormalizeData(
+  object = integrated,
+  assay = 'peaks_activity',
+  normalization.method = 'LogNormalize',
+  scale.factor = median(integrated$nCount_peaks_activity)
+)
+
+integrated[["celltype_atac"]] <- mapvalues(integrated$atac_clusters, 
+  from = c("2",
+  "0","1","3","4","9",
+  "5","6","8",
+  "13","18",
+  "11","14",
+  "7","10",
+  "19",
+  "20",
+  "12","16","17"), 
+  to = c("Superficial_Epithelial",
+    "Intermediate_Epithelial", "Intermediate_Epithelial",  "Intermediate_Epithelial",   "Intermediate_Epithelial",   "Intermediate_Epithelial",   
+    "Basal_Epithelial","Basal_Epithelial","Basal_Epithelial",
+    "Epidermal_Mucous_1", "Epidermal_Mucous_2",
+    "Hematopoietic_1","Hematopoietic_2",
+    "Mesenchymal_1","Mesenchymal_2",
+    "Pigment",
+    "Endothelial",
+    "C12",
+    "C16",
+    "C17"
+    )) %>% factor( 
+    levels = c("Superficial_Epithelial",
+    "Intermediate_Epithelial",  
+    "Basal_Epithelial",
+    "Epidermal_Mucous_1","Epidermal_Mucous_2",
+    "Hematopoietic_1","Hematopoietic_2",
+    "Mesenchymal_1","Mesenchymal_2",
+    "Pigment",
+    "Endothelial",
+    "C12",
+    "C16",
+    "C17"
+    ))
+
+
+pdf(paste(step,sample,dim_name,res_name,"UMAP_plot_byCluster.pdf",sep="_"),width =15, height = 15)
+print(DimPlot(integrated,reduction = reduction, group.by = "atac_clusters", label = TRUE, label.size = 12, pt.size =0.3, repel = TRUE) + ggtitle("ATAC") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+print(DimPlot(integrated,reduction = reduction, group.by = "atac_clusters", label = F, label.size = 12, pt.size =0.3, repel = TRUE) + ggtitle("ATAC") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+
+```
+
+
+# 3. WNN to integrate RNA and ATAC
+# https://stuartlab.org/signac/articles/pbmc_multiomic.html
+# https://satijalab.org/seurat/articles/weighted_nearest_neighbor_analysis.html
+## RNA rPCA integrated Dim1-45 Res0.3
+## ATAC harmony integrated Dim2-40 Res0.3
+## WNN Res0.2
+```{r}
+
+# renormalzation on RNA and ATAC after removing ATAC cluster 15(doublet cluster)
+step="3"
+sample="WNN_integrated"
+reduction="wnn.umap"
+res=0.2
+res_name=paste0("Res",res)
+
+integrated <- FindMultiModalNeighbors(integrated, reduction.list = list("pca", "harmony"), dims.list = list(1:45, 2:40))
+integrated <- RunUMAP(integrated, nn.name = "weighted.nn", reduction.name = "wnn.umap", reduction.key = "wnnUMAP_")
+integrated <- FindClusters(integrated, graph.name = "wsnn", algorithm = 3, verbose = FALSE,res=res)
+
+integrated$wnn_clusters<-integrated$seurat_clusters
+
+
+pdf(paste(step,sample,res_name,"UMAP_plot.pdf",sep="_"),width = 15, height = 15)
+print(DimPlot(integrated, reduction = reduction, group.by = "wnn_clusters", label = TRUE, label.size = 15, pt.size =0.3, repel = TRUE) + ggtitle("WNN") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+
+
+integrated$orig.ident<-factor(integrated$orig.ident,levels=c("mfin1","mfin2","1dpa1","1dpa2","2dpa1","2dpa2","4dpa1","4dpa2","6dpa1","6dpa2"))
+pdf(paste(step,sample,res_name,"UMAP_plot_byCluster_SplitbySample.pdf",sep="_"),width = 90, height = 15)
+print(DimPlot(integrated,reduction = reduction, group.by = "wnn_clusters", split.by="orig.ident", label = TRUE, label.size = 10, pt.size =0.3, repel = TRUE) + 
+ggtitle("WNN")+
+theme(text = element_text(size = 40),axis.text = element_text(size = 30))+
+guides(color = guide_legend(override.aes = list(size = 15))))
+dev.off()
+
+
+pdf(paste(step,sample,res_name,"gene_expression_and_gene_activity_byCluster_Dotplot.pdf",sep="_"),height=6,width=12)
+DotPlot(integrated, 
+        assay = "RNA",
+        group.by="wnn_clusters",
+        features = markerGenes, 
+        #cols = c("orange","lightgrey","purple"),
+        dot.scale = 8) + RotatedAxis()+scale_y_discrete(limits = rev)+scale_colour_gradient2(low = "#029B92", mid = "#E5D2D5", high = "#DC6682")+ ggtitle("WNN clusters marker gene expression ")
+
+DotPlot(integrated, 
+        assay = "peaks_activity",
+        group.by="wnn_clusters",
+        features = markerGenes, 
+        #cols = c("orange","lightgrey","purple"),
+        dot.scale = 8) + RotatedAxis()+scale_y_discrete(limits = rev)+scale_colour_gradient2(low = "#BAAE00", mid = "#EEEEF0", high = "#4F53B7")+ ggtitle("WNN clusters marker gene activity")
+dev.off()
+
+
+
+
+# assign cell types
+integrated[["celltype_wnn"]] <- mapvalues(integrated$wnn_clusters, 
+  from = c("2",
+  "0","6","4",
+  "1",
+  "9","12",
+  "7","11",
+  "3","5",
+  "8",
+  "13",
+  "14",
+  "10"), to = c(
+    "Superficial_Epithelial",
+    "Intermediate_Epithelial", "Intermediate_Epithelial",  "Intermediate_Epithelial", 
+    "Basal_Epithelial",
+    "Epidermal_Mucous_1", "Epidermal_Mucous_2",
+    "Hematopoietic_1","Hematopoietic_2",
+    "Mesenchymal_1","Mesenchymal_2",
+    "Metaphocyte",
+    "Pigment",
+    "Endothelial",
+    "C10"
+    )) %>% factor( 
+    levels = c("Superficial_Epithelial",
+    "Intermediate_Epithelial",  
+    "Basal_Epithelial",
+    "Epidermal_Mucous_1","Epidermal_Mucous_2",
+    "Hematopoietic_1","Hematopoietic_2",
+    "Mesenchymal_1","Mesenchymal_2",
+    "Metaphocyte",
+    "Pigment",
+    "Endothelial",
+    "C10"
+    ))
+
+
+celltype_wnn<-levels(integrated$celltype_wnn)
+celltype_color3<-c("#8B2DB2","#CE6DBD","#9C9EDE","#F28E2BFF", "#FFBE7DFF" ,"#59A14FFF" ,"#8CD17DFF", "#B6992DFF" ,"#F1CE63FF" ,"#FF9D9AFF" ,"#86BCB6FF" ,"#E15759FF" ,"#33608C", "#79706EFF")
+names(celltype_color3)<-celltype_wnn
+
+
+celltype_wnn_merge<-levels(integrated$celltype_wnn_merge)
+celltype_color3_merge<-c("#8B2DB2","#CE6DBD","#9C9EDE","#F28E2BFF","#59A14FFF" , "#B6992DFF","#FF9D9AFF" ,"#86BCB6FF" ,"#E15759FF" ,"#33608C", "#79706EFF")
+names(celltype_color3_merge)<-celltype_wnn_merge
+
+
+pdf(paste(step,sample,res_name,"WNNcelltype_gene_expression_and_gene_activity_dotplot.pdf",sep="_"),height=6,width=12)
+DotPlot(integrated, 
+        assay = "RNA",
+        group.by="celltype_wnn",
+        features = markerGenes, 
+        dot.scale = 8) + RotatedAxis()+scale_y_discrete(limits = rev)+scale_colour_gradient2(low = "#029B92", mid = "#E5D2D5", high = "#DC6682")+ ggtitle("WNN celltype marker gene expression ")
+
+DotPlot(integrated, 
+        assay = "peaks_activity",
+        group.by="celltype_wnn",
+        features = markerGenes, 
+        dot.scale = 8) + RotatedAxis()+scale_y_discrete(limits = rev)+scale_colour_gradient2(low = "#BAAE00", mid = "#EEEEF0", high = "#4F53B7")+ ggtitle("WNN celltype marker gene activity")
+
+dev.off()
+
+
+pdf(paste(step,sample,res_name,"UMAP_plot_byCluster.pdf",sep="_"),width = 15, height = 15)
+print(DimPlot(integrated,reduction = reduction, group.by = "wnn_clusters", label = TRUE, label.size = 12, pt.size =0.3, repel = TRUE) + ggtitle("WNN") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+
+pdf(paste(step,sample,res_name,"UMAP_plot_byCelltype.pdf",sep="_"),width = 17, height = 15)
+print(DimPlot(integrated, cols = celltype_color3,reduction = reduction, group.by = "celltype_wnn", label = F, label.size = 12, pt.size =0.3, repel = TRUE) + ggtitle("WNN") +
+theme(text = element_text(size = 20),axis.text = element_text(size = 20))+
+guides(color = guide_legend(override.aes = list(size = 8))))
+dev.off()
+
+```
+
+
+# if needed, you can replace peak set to the union set of by-cell-type called peaks
+# reference: https://stuartlab.org/signac/articles/merging
+
+
