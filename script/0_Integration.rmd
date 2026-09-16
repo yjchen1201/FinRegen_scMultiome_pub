@@ -65,22 +65,25 @@ ccGenes<-c('pcna', #S,G2M,G1
  'mki67' #G2M,Ss
  )
 
-
-markerGenes  <- c(
-"epcam", #pan epithelial
-"cldnf", "krt1-19d",#Superficial
-"cldna","krt94", #Intermediate
-"cldn1","cldni", #Basal 
-"agr2", #epidermal mucous cells 1
-"pvalb8", #epidermal mucous cells 2
-"cldnh","grn2",#MLC metaphocytes
-"ptprc","mpeg1.1", #Hemetopoietic
-"msx1b","tnfaip6",#Mes
-#"tph1b",# Mes1
-#"cdh11",#Mes2
-"trpm1b", "mlpha",#pigment
-"fli1a","kdrl", #endothelial
-"mki67","pcna"
+markerGenes <- c(
+"krt1-19d","cldn23a", #superficial epithelial
+"cldna","tp63",#"krt94",#Intermediate epithelial
+"cldni","fras1",#Basal epithelial
+"cldnh",#mucous and metaphocyte
+"agr2",#epidermal mucous cells 1
+"pvalb8",#epidermal mucous cells 2
+"grn2", "cdh28", "mpeg1.1", #metaphocyte
+"ptprc", #immune cells
+"mpeg1.1", #"spi1b", #macrophage,"lgmn","cxcr3.2",
+"tnfrsf9b", #activated T cells
+"msx1b", "tnfaip6",#"twist1a", #Mesenchymal "msx3",
+"prrx1b","tph1b", #fibroblast mesenchymal
+"cdh11", #osteoblast mesenchymal
+"kdrl","fli1a", #Endothelial,
+"trpm1b","gpr143", #pan pigment
+"si:ch211-213d14.1", "gng13a", #Tuft-like
+"fndc7a","stm" #Neuromast-like  
+"mki67","pcna" #proliferation-related
 )
 ```
 
